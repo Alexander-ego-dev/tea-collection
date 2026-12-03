@@ -9,10 +9,12 @@ import './journal.css'
 import { Album } from './Album'
 import { TeaBook } from './TeaBook'
 import { CategoryEditor, Dialog, TeaEditor } from './Editor'
-import { covers, errorMessage, exportCollection, importCollection, loadCollection, saveCollection, type Category, type Collection, type Tea } from './data'
+import { LARGE_BACKUP_BYTES, covers, createCollectionBackup, downloadCollectionBackup, errorMessage, importCollection, loadCollection, saveCollection, type Category, type Collection, type Tea } from './data'
 
 type Panel =
   | { kind: 'settings' }
+  | { kind: 'large-backup'; file: File }
+  | { kind: 'large-export'; file: File }
   | { kind: 'category'; category?: Category }
   | { kind: 'tea'; tea?: Tea }
   | { kind: 'confirm'; title: string; description: string; next: Collection; success: string; finish?: () => void; destructive?: boolean }
@@ -112,8 +114,19 @@ function App() {
         teas: collection.teas.filter(tea => tea.category !== item.id) },
       success: 'Коллекция удалена', finish: () => navigate(), destructive: true })
   }
-  function readBackup(file?: File) {
+  function exportBackup(current: Collection) {
+    void run(async () => {
+      const file = createCollectionBackup(current)
+      if (file.size > LARGE_BACKUP_BYTES) open({ kind: 'large-export', file })
+      else await downloadCollectionBackup(file)
+    })
+  }
+  function chooseBackup(file?: File) {
     if (!file) return
+    if (file.size > LARGE_BACKUP_BYTES) open({ kind: 'large-backup', file })
+    else readBackup(file)
+  }
+  function readBackup(file: File) {
     void run(async () => {
       const next = await importCollection(file)
       open({ kind: 'confirm', title: 'Восстановить коллекцию?', description: 'Резервная копия заменит все текущие коллекции, фотографии и заметки.',
@@ -146,11 +159,28 @@ function App() {
       categories={collection.categories} close={() => open()} save={saveTea} remove={deleteTea} busy={busy} failure={failure} />}
     {collection && panel?.kind === 'settings' && <Dialog title="Настройки" close={() => open()} busy={busy}>
       <p className="muted">Резервная копия сохраняет коллекции, фотографии и заметки в одном файле.</p>
-      <button className="setting" disabled={busy} onClick={() => void run(() => exportCollection(collection))}><ArrowDownToLine /> Экспорт коллекции <ChevronRight size={17} /></button>
+      <button className="setting" disabled={busy} onClick={() => exportBackup(collection)}><ArrowDownToLine /> Экспорт коллекции <ChevronRight size={17} /></button>
       <label className="setting import"><ArrowUpFromLine /> {busy ? 'Подождите…' : 'Импорт коллекции'} <ChevronRight size={17} />
-        <input type="file" accept=".json,application/json" disabled={busy} onChange={event => { readBackup(event.target.files?.[0]); event.target.value = '' }} />
+        <input type="file" accept=".json,application/json" disabled={busy} onChange={event => { chooseBackup(event.target.files?.[0]); event.target.value = '' }} />
       </label>
       {failure && <p className="error" role="alert">{failure}</p>}
+    </Dialog>}
+    {panel?.kind === 'large-export' && <Dialog title="Большая резервная копия" close={() => open({ kind: 'settings' })} busy={busy}>
+      <p className="muted">Копия больше 64 МиБ. Сохраните её целиком: для восстановления такого файла может понадобиться компьютер с достаточной памятью.</p>
+      {failure && <p className="error" role="alert">{failure}</p>}
+      <div className="confirm-actions"><button className="outline" disabled={busy} onClick={() => open({ kind: 'settings' })}>Отмена</button>
+        <button className="primary" disabled={busy} onClick={() => void run(async () => {
+          await downloadCollectionBackup(panel.file)
+          open({ kind: 'settings' })
+        })}>Сохранить копию</button>
+      </div>
+    </Dialog>}
+    {panel?.kind === 'large-backup' && <Dialog title="Большая резервная копия" close={() => open({ kind: 'settings' })} busy={busy}>
+      <p className="muted">Файл больше 64 МиБ. Для проверки может потребоваться много памяти. Если iPhone не справится, сохраните файл и откройте его на компьютере. Коллекция не изменится, пока вы отдельно не подтвердите восстановление.</p>
+      {failure && <p className="error" role="alert">{failure}</p>}
+      <div className="confirm-actions"><button className="outline" disabled={busy} onClick={() => open({ kind: 'settings' })}>Отмена</button>
+        <button className="primary" disabled={busy} onClick={() => readBackup(panel.file)}>{busy ? 'Проверяем…' : 'Проверить файл'}</button>
+      </div>
     </Dialog>}
     {panel?.kind === 'category' && <CategoryEditor category={panel.category} close={() => open()}
       save={(name, photo) => saveCategory(name, photo, panel.category)} remove={deleteCategory} busy={busy} failure={failure} />}
