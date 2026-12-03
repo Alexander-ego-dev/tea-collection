@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
@@ -322,6 +322,54 @@ test('new user book, brand covers, square cropping, grid flips, editing and back
   assert.deepEqual(failures, [])
 })
 
+test('a valid v2 backup over 64 MiB can be restored after separate consent', { timeout: 90000 }, async t => {
+  const { context, url } = await fixture(t)
+  const page = await context.newPage()
+  await page.goto(url)
+  await bookLid(page).waitFor()
+  const original = await state(page)
+  const folder = await mkdtemp(join(tmpdir(), 'tea-large-backup-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const file = join(folder, 'large-v2.json')
+  const cover = 'data:image/jpeg;base64,' + (await readFile('public/sencha.jpg')).toString('base64')
+  const backup = { version: 2, categories: [{ id: 'legacy-cover', name: 'Большая копия', cover: 0, photo: cover }], teas: [] }
+  // Trailing JSON whitespace crosses the old byte cap without creating hundreds of DOM images.
+  await writeFile(file, JSON.stringify(backup))
+  const pad = Buffer.alloc(1024 * 1024, 32)
+  for (let i = 0; i < 64; i++) await appendFile(file, pad)
+  await openSettings(page)
+  await dialog(page).locator('input[type=file]').setInputFiles(file)
+  await dialog(page).getByText(/Файл больше 64 МиБ/).waitFor()
+  assert.deepEqual(await state(page), original)
+  await dialog(page).getByRole('button', { name: 'Проверить файл', exact: true }).click()
+  const restore = dialog(page).getByRole('button', { name: 'Восстановить', exact: true })
+  await restore.waitFor({ timeout: 30000 })
+  assert.deepEqual(await state(page), original)
+  await restore.click()
+  await dialog(page).waitFor({ state: 'hidden' })
+  assert.deepEqual(await state(page), { categories: backup.categories, teas: [] })
+
+  // Force the actual File to cross the byte threshold, and verify export is still offered.
+  await page.evaluate(() => {
+    const NativeFile = globalThis.File
+    const pad = ' '.repeat(1024 * 1024)
+    globalThis.File = class extends NativeFile {
+      constructor(parts, name, options) {
+        super(name.startsWith('tea-collection-') ? [...parts, ...Array(64).fill(pad)] : parts, name, options)
+      }
+    }
+  })
+  await openSettings(page)
+  const exportButton = () => dialog(page).getByRole('button', { name: 'Экспорт коллекции', exact: true })
+  await exportButton().click()
+  await dialog(page).getByText(/Копия больше 64 МиБ/).waitFor()
+  await dialog(page).getByRole('button', { name: 'Отмена', exact: true }).click()
+  await exportButton().click()
+  const download = page.waitForEvent('download')
+  await dialog(page).getByRole('button', { name: 'Сохранить копию', exact: true }).click()
+  assert.ok((await stat(await (await download).path())).size > 64 * 1024 * 1024)
+})
+
 test('legacy v1 data survives update, old backups, corrupt covers and failed atomic restore', { timeout: 50000 }, async t => {
   const {context,host,url} = await fixture(t)
   const page = await context.newPage()
@@ -366,7 +414,9 @@ test('legacy v1 data survives update, old backups, corrupt covers and failed ato
   await writeFile(tooLarge,'')
   await truncate(tooLarge,64*1024*1024+1)
   await dialog(page).locator('input[type=file]').setInputFiles(tooLarge)
-  await alert(page).filter({hasText:'64 МиБ'}).waitFor()
+  await dialog(page).getByText(/Файл больше 64 МиБ/).waitFor()
+  await dialog(page).getByRole('button',{name:'Отмена',exact:true}).click()
+  assert.deepEqual(await state(page), saved)
   await attach(page,'bad.json',Buffer.from('{'))
   await alert(page).filter({hasText:'не является корректной'}).waitFor()
   const badCover = {version:2,...legacy,categories:[{...legacy.categories[0],photo:'data:image/jpeg;base64,/9hzdHVi/9k='}]}

@@ -70,17 +70,17 @@ export function errorMessage(error: unknown) {
 }
 
 const MiB = 1024 * 1024
-export const MAX_BACKUP_BYTES = 64 * MiB
+export const LARGE_BACKUP_BYTES = 64 * MiB
 const MAX_PHOTO_BYTES = 40 * MiB
 const MAX_PIXELS = 50_000_000
 const PHOTO_EDGE = 1440
 const photoError = () => new Error('Не удалось открыть фотографию. Попробуйте исправный файл JPEG или PNG.')
 
-function readBlob<T>(blob: Blob, read: (reader: FileReader, blob: Blob) => void, message: string) {
+function readBlob<T>(blob: Blob, read: (reader: FileReader, blob: Blob) => void, message: string, timeoutMs = 20000) {
   return new Promise<T>((resolve, reject) => {
     const reader = new FileReader()
     const fail = () => reject(new Error(message))
-    const timeout = setTimeout(() => { reader.abort(); fail() }, 20000)
+    const timeout = setTimeout(() => { reader.abort(); fail() }, timeoutMs)
     reader.onload = () => resolve(reader.result as T)
     reader.onerror = reader.onabort = fail
     reader.onloadend = () => clearTimeout(timeout)
@@ -201,10 +201,12 @@ function validDate(value: unknown) {
 const invalid = () => new Error('Файл не является корректной резервной копией Tea Collection.')
 
 export async function importCollection(file: File): Promise<Collection> {
-  if (file.size > MAX_BACKUP_BYTES) throw new Error('Резервная копия превышает 64 МиБ.')
   if (!file.size) throw invalid()
   const source = await readBlob<string>(file, (reader, blob) => reader.readAsText(blob),
-    'Не удалось прочитать резервную копию. Скопируйте файл на устройство и попробуйте снова.')
+    file.size > LARGE_BACKUP_BYTES
+      ? 'Не удалось прочитать большой файл. Сохраните копию и попробуйте открыть её на компьютере с достаточной памятью.'
+      : 'Не удалось прочитать резервную копию. Скопируйте файл на устройство и попробуйте снова.',
+    file.size > LARGE_BACKUP_BYTES ? 120000 : undefined)
   let value: unknown
   try { value = JSON.parse(source) }
   catch (error) {
@@ -273,10 +275,9 @@ async function validateBackupPhoto(photo: string) {
   }
 }
 
-export async function exportCollection({ categories, teas }: Collection) {
+export function createCollectionBackup({ categories, teas }: Collection): File {
   const name = 'tea-collection-' + today() + '.json'
   // Version 2 adds collection covers and originals for reversible square cropping.
-  let file: File
   try {
     const parts = ['{"version":2,"categories":', JSON.stringify(categories), ',"teas":[']
     for (const [index, tea] of teas.entries()) {
@@ -284,10 +285,13 @@ export async function exportCollection({ categories, teas }: Collection) {
       parts.push(JSON.stringify(tea))
     }
     parts.push(']}')
-    file = new File(parts, name, { type: 'application/json' })
+    return new File(parts, name, { type: 'application/json' })
   } catch {
     throw new Error('Не хватило памяти для создания резервной копии.')
   }
+}
+
+export async function downloadCollectionBackup(file: File) {
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] })
@@ -299,7 +303,7 @@ export async function exportCollection({ categories, teas }: Collection) {
   const url = URL.createObjectURL(file)
   const link = document.createElement('a')
   link.href = url
-  link.download = name
+  link.download = file.name
   document.body.append(link)
   link.click()
   link.remove()
